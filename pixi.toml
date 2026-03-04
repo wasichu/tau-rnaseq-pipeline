@@ -1,0 +1,13 @@
+[workspace]
+authors = ["Nothing <Nothing@mailinator.com>"]
+channels = ["conda-forge", "bioconda"]
+name = "rnaseq-pipeline"
+platforms = ["linux-64"]
+version = "0.1.0"
+
+[tasks]
+
+[dependencies]
+fastqc = ">=0.12.1,<0.13"
+nextflow = ">=25.10.4,<26"
+sra-tools = ">=3.2.1,<4"
