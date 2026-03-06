@@ -2,6 +2,9 @@
 .pixi/*
 !.pixi/config.toml
 
+# fastq files downloaded
+*.fastq
+
 # nextflow
 # https://raw.githubusercontent.com/nextflow-io/nextflow/refs/heads/master/.gitignore
 .idea/**
