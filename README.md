@@ -1,13 +1,12 @@
 # RNA-seq Analysis Pipeline: iPSC Tau Pathology Model
 
-This repo contains a hands-on bioinformatics project applying RNA-seq analysis techniques to real published data, demonstrating end-to-end pipeline development from data acquisition through statistical analysis.
+Hands-on bioinformatics project applying RNA-seq analysis techniques to real published data, demonstrating end-to-end pipeline development from data acquisition through statistical analysis.
 
 ## Project Overview
 
 Differential expression analysis of [PRJNA1076936](https://www.ncbi.nlm.nih.gov/bioproject/PRJNA1076936) investigating P301S tau mutation and fibril seeding effects in human iPSC-derived neurons.
 
-The pipeline in this repo roughly follows the guidance of [an NIH article](https://pmc.ncbi.nlm.nih.gov/articles/PMC12067304/) on basic RNQ sequencing data processing.
-
+The pipeline follows guidance from [an NIH article](https://pmc.ncbi.nlm.nih.gov/articles/PMC12067304/) on basic RNA sequencing data processing.
 
 ## Key Findings
 
@@ -15,6 +14,25 @@ The pipeline in this repo roughly follows the guidance of [an NIH article](https
 - P301S mutation drives 44% of transcriptional variance
 - Tau fibril seeding contributes additional 10% variance
 - UFMylation pathway genes show stable expression (functional requirement without transcriptional change)
+
+## Pipeline Architecture
+
+**Workflow:** Nextflow  
+**Tools:**
+- Quality Control: FastQC
+- Trimming: Trim Galore  
+- Quantification: Salmon (alignment-free)
+- Differential Expression: DESeq2
+
+**Key Technical Decisions:**
+1. **Salmon over HISAT2** - Memory constraints (16GB RAM vs 30GB required for HISAT2)
+2. **External storage** - 1.2TB FASTQ data requires external drive
+3. **Sequential processing** - maxForks 1 prevents memory thrashing on 16GB systems
+
+**System Requirements:**
+- RAM: 16GB minimum
+- Storage: 1.5TB (1.2TB FASTQs + 300GB processing)
+- OS: Linux (tested on Arch Linux)
 
 ---
 
@@ -61,16 +79,9 @@ echo 'options(repos = c(CRAN = "https://cloud.r-project.org"))' >> ~/.Rprofile
 Rscript scripts/install_packages.R
 ```
 
-### 5. Download Reference Files
-
-See [Data Sources](#data-sources--reference-files) section below for:
-- GENCODE transcriptome and GTF files
-- Building Salmon index
-- Downloading SRA data (optional)
-
-### Verify Installation
+### 5. Verify Installation
 ```bash
-# Check all tools are available
+# Check bioinformatics tools
 pixi run salmon --version
 pixi run fastqc --version
 pixi run trim_galore --version
@@ -81,9 +92,26 @@ Rscript -e "packageVersion('DESeq2')"
 Rscript -e "packageVersion('tximport')"
 ```
 
+---
+
 ## Data Sources & Reference Files
 
-Note that the files needed for the pipeline (the FASTQ samples, the reference genome and the salmon index) are not checked into the repo and need to be obtained using the instructions below before first running the Nextflow pipeline.
+Files needed for the pipeline (FASTQ samples, reference genome, Salmon index) are not in the repository and must be obtained before running.
+
+### Quick Setup
+
+Use the provided script to download and build all reference files:
+```bash
+./scripts/setup_references.sh
+```
+
+This script:
+1. Downloads GENCODE v49 transcriptome (~52 MB)
+2. Downloads GENCODE v49 annotation (~50 MB)
+3. Decompresses GTF file
+4. Builds Salmon index (~10-15 minutes)
+
+---
 
 ### Raw Sequencing Data
 
@@ -99,27 +127,23 @@ Note that the files needed for the pipeline (the FASTQ samples, the reference ge
 - 5 samples: P301S mutant + Vehicle (untreated)
 - 4 samples: P301S mutant + K18 tau fibrils
 
-**Download instructions:**
+**Download:**
 ```bash
-# Option 1: Using SRA Toolkit (requires ~1.2TB storage)
-# Install sra-tools if not using pixi
-pixi add sra-tools  # or: conda install -c bioconda sra-tools
-
-# Download sample metadata
-# Go to: https://www.ncbi.nlm.nih.gov/Traces/study/?acc=PRJNA1076936
-# Click "Metadata" → Download "SraRunTable.txt"
-
-# Download all samples (parallel downloads, adjust -P based on bandwidth)
-cat srr_accessions.txt | xargs -n 1 -P 2 fasterq-dump --progress --outdir data/fastq/
+# Using the provided script
+./scripts/download_SRRs.sh
 
 # Expected download time: 4-8 hours (bandwidth dependent)
+# Expected size: ~1.2 TB (19 samples × 20-40 GB each)
 ```
 
-**SRR Accession list (`scripts/SRR_Acc_List.txt`)**
+**Manual download (if preferred):**
+```bash
+# Install sra-tools via pixi
+pixi add sra-tools
 
-**Expected file sizes:**
-- Per sample (paired-end): 20-40 GB
-- Total for 19 samples: ~1.2 TB
+# Download all samples
+cat scripts/SRR_Acc_List.txt | xargs -n 1 -P 2 fasterq-dump --progress --outdir data/fastq/
+```
 
 ---
 
@@ -129,120 +153,68 @@ cat srr_accessions.txt | xargs -n 1 -P 2 fasterq-dump --progress --outdir data/f
 **Genome build:** GRCh38.p14  
 **Release date:** January 2024
 
-#### Transcriptome FASTA (for Salmon quantification)
+**Files needed:**
+1. **Transcriptome FASTA** (for Salmon)
+   - `gencode.v49.transcripts.fa.gz` (~52 MB)
+   - https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_49/gencode.v49.transcripts.fa.gz
+
+2. **Gene Annotation GTF** (for DESeq2)
+   - `gencode.v49.primary_assembly.annotation.gtf` (~50 MB uncompressed)
+   - https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_49/gencode.v49.primary_assembly.annotation.gtf.gz
+
+**Salmon Index:**
 ```bash
-# Create reference directory
-mkdir -p reference
-
-# Download transcriptome sequences
-wget -P reference/ \
-  https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_49/gencode.v49.transcripts.fa.gz
-
-# Verify download (optional)
-md5sum reference/gencode.v49.transcripts.fa.gz
-# Expected: [checksum from GENCODE site]
-```
-
-**File details:**
-- Filename: `gencode.v49.transcripts.fa.gz`
-- Size: ~52 MB (compressed)
-- Contains: All transcript sequences from protein-coding and non-coding genes
-
-#### Gene Annotation GTF (for DESeq2 analysis)
-```bash
-# Download primary assembly annotation
-wget -P reference/ \
-  https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_49/gencode.v49.primary_assembly.annotation.gtf.gz
-
-# Decompress for use in R
-gunzip reference/gencode.v49.primary_assembly.annotation.gtf.gz
-```
-
-**File details:**
-- Filename: `gencode.v49.primary_assembly.annotation.gtf`
-- Size: ~50 MB (uncompressed)
-- Contains: Gene/transcript coordinates, biotypes, gene names
-
----
-
-### Building Salmon Index
-
-**Prerequisites:** Salmon installed via pixi
-
-**Build command:**
-```bash
-# Build Salmon index (~10-15 minutes, requires ~2-3GB RAM)
+# Build locally (~10-15 minutes)
 pixi run salmon index \
   -t reference/gencode.v49.transcripts.fa.gz \
   -i reference/salmon_index_v49 \
   --gencode \
   -k 31
-
-# Verify index was created
-ls -lh reference/salmon_index_v49/
 ```
 
-**Index parameters explained:**
-- `-t`: Input transcriptome FASTA
-- `-i`: Output index directory name
-- `--gencode`: Handle GENCODE-specific header format (pipe separators)
-- `-k 31`: K-mer length (default, good for reads >75bp)
+**Parameters:**
+- `--gencode`: Handle GENCODE-specific header format
+- `-k 31`: K-mer length (default for reads >75bp)
 
-**Expected output:**
-- Directory: `reference/salmon_index_v49/`
-- Size: ~2 GB
-- Build time: 10-15 minutes on modern CPU
+**Output:** `reference/salmon_index_v49/` directory (~2 GB)
 
-**Note:** Salmon indices are platform-specific and should be built locally rather than downloaded.
+**Note:** Salmon indices are platform-specific and should be built locally.
 
 ---
 
 ### Sample Metadata
 
-**File:** `SraRunTable.txt`  
+**File:** `SraRunTable.txt` (required for DESeq2)  
 **Source:** SRA Run Selector  
 
 **Download:**
-1. Go to: https://www.ncbi.nlm.nih.gov/Traces/study/?acc=PRJNA1076936
-2. Click "Metadata" or "Download" → "Metadata"
+1. Go to https://www.ncbi.nlm.nih.gov/Traces/study/?acc=PRJNA1076936
+2. Click "Metadata" → Download
 3. Save as `SraRunTable.txt` in project root
 
-**Key columns used:**
-- `Run`: SRR accession (sample identifier)
+**Key columns:**
+- `Run`: SRR accession
 - `genotype`: `4R` (WT) or `4R_P301S` (mutant)
 - `treatment`: `Vehicle` (untreated) or `K18` (tau fibrils)
 
-**This file is required for DESeq2 analysis** to map samples to experimental conditions.
-
 ---
 
-### Quick Setup Script
+### Storage Requirements
 
-For convenience, `scripts/setup_references.sh` contains a script to download all references
+| Component | Size |
+|-----------|------|
+| GENCODE files | ~105 MB |
+| Salmon index | ~2 GB |
+| Raw FASTQ files | ~1.2 TB |
+| Pipeline work directory | ~600 GB |
+| Final results | ~500 MB |
+| **Total** | **~1.8 TB** |
 
-**Usage:**
-```bash
-./scripts/setup_references.sh
-```
-
----
-
-### Total Storage Requirements
-
-**Summary:**
-- GENCODE files: ~105 MB
-- Salmon index: ~2 GB
-- Raw FASTQ files: ~1.2 TB
-- Pipeline work directory: ~600 GB (trimmed files, intermediate results)
-- Final results: ~500 MB
-
-**Recommended:** 1.5-2 TB free storage on external drive
+**Recommended:** External drive with 1.5-2 TB free space
 
 ---
 
 ### Version Information
-
-**Critical for reproducibility:**
 
 | Component | Version | Notes |
 |-----------|---------|-------|
@@ -251,15 +223,30 @@ For convenience, `scripts/setup_references.sh` contains a script to download all
 | Salmon index k-mer | 31 | Default for reads >75bp |
 | SRA data | Original upload | Feb 2024 |
 
-**Why versions matter:** Different GENCODE versions have different gene annotations. Using v49 ensures your gene counts match this analysis.
+**Why versions matter:** Different GENCODE versions have different gene annotations. Using v49 ensures reproducibility.
 
 ---
 
 ## Usage
 
-### Running the Pipeline
+### Complete Pipeline Run
+```bash
+# 1. Download and build references
+./scripts/setup_references.sh
 
-**Basic usage with default paths:**
+# 2. Download sequencing data
+./scripts/download_SRRs.sh
+
+# 3. Run Nextflow pipeline
+nextflow run main.nf
+
+# 4. Run differential expression analysis
+Rscript scripts/deseq2_analysis.R
+```
+
+### Pipeline Execution
+
+**Basic usage (with default paths):**
 ```bash
 nextflow run main.nf
 ```
@@ -272,7 +259,14 @@ nextflow run main.nf \
   --outdir results
 ```
 
-**For systems with limited RAM (16GB), Salmon runs sequentially** (one sample at a time) via `maxForks 1` to prevent memory thrashing.
+**For external storage:**
+```bash
+nextflow run main.nf \
+  -work-dir /path/to/external/work \
+  --reads '/path/to/fastq/*_{1,2}.fastq' \
+  --salmon_index /path/to/salmon_index_v49 \
+  --outdir /path/to/results
+```
 
 ### Pipeline Parameters
 
@@ -280,148 +274,131 @@ nextflow run main.nf \
 |-----------|---------|-------------|
 | `--reads` | `data/fastq/*_{1,2}.fastq` | Input FASTQ files (paired-end) |
 | `--salmon_index` | `reference/salmon_index_v49` | Path to Salmon index |
-| `--outdir` | `results` | Output directory for results |
-
-### Example: Full Pipeline Run
-```bash
-# 1. Ensure reference files are ready
-./scripts/setup_references.sh
-
-# 2. Download or link FASTQ data to data/fastq/
-./scripts/download_SRRs.sh  # Or copy existing files
-
-# 3. Run pipeline
-nextflow run main.nf
-
-# 4. Run DESeq2 analysis
-Rscript scripts/deseq2_analysis.R
-```
+| `--outdir` | `results` | Output directory |
 
 ### Expected Runtime
 
-**On system with 16GB RAM (maxForks 1):**
-- FastQC: ~5-10 minutes (all samples)
-- Trimming: ~30-60 minutes (all samples)
-- Salmon quantification: ~5-6 hours (19 samples × 15-20 min each)
+**On 16GB RAM system:**
+- FastQC: ~5-10 minutes
+- Trimming: ~30-60 minutes
+- Salmon quantification: ~5-6 hours (19 samples × 15-20 min each, sequential)
 - **Total pipeline: ~6-7 hours**
 
-**DESeq2 analysis:** 15-30 minutes
-
-### Output Structure
-```
-results/
-├── fastqc/          # Quality control reports
-├── trimmed/         # Trimmed FASTQ files
-└── salmon/          # Quantification results
-    ├── SRR27985027/
-    │   └── quant.sf
-    ├── SRR27985028/
-    └── ...
-```
+**DESeq2 analysis:** ~15-30 minutes
 
 ### Resuming Failed Runs
 
-Nextflow caches completed steps. If pipeline fails, resume with:
+Nextflow caches completed steps:
 ```bash
 nextflow run main.nf -resume
 ```
 
-Only failed/incomplete steps will re-run.
+Only failed or incomplete steps will re-run.
 
-## Pipeline Architecture
-
-### Workflow: Nextflow
-
-- Quality Control: FastQC
-- Trimming: Trim Galore  
-- Quantification: Salmon (alignment-free, optimized for 16GB RAM)
-- Differential Expression: DESeq2
-
-### Technical Decisions
-1. **Salmon over HISAT2**: Memory constraints (16GB RAM vs 30GB required)
-2. **External storage**: 1.2TB FASTQ data on USB drive
-3. **maxForks 1 for quantification**: Prevent memory thrashing
-
-## System Requirements
-
-- RAM: 16GB minimum
-- Storage: 1.5TB (1.2TB FASTQs + 300GB processing)
-- Software: Nextflow, pixi/conda, R 4.x
-
-## Usage
-
-When running the pipeline, be sure to provide a `--work-dir` for storing results (will need ~1TB for this) and point the pipeline at your FASTQ files and salmon index.
-
-```bash
-nextflow run main.nf \
-  -work-dir /path/to/work \
-  --reads '/path/to/*_{1,2}.fastq' \
-  --salmon_index /path/to/index \
-  --outdir /path/to/results
-```
+---
 
 ## Results
-- **19 samples processed** (4 experimental groups)
-- **Comparisons**: P301S vs WT, fibril vs untreated (both genotypes)
-- **Outputs**: Count matrices, DESeq2 results (CSVs), visualizations (PDFs)
 
-## Biological Insights
-- P301S mutation causes profound transcriptional rewiring
-- Tau seeding adds stress response
-- Analysis validates study's functional genomics findings
+### Analysis Outputs
 
-## Project Timeline
+The pipeline generates:
+- **Count matrices** - Gene-level expression quantification
+- **Differential expression results** - 3 CSV files (P301S vs WT, treatment effects)
+- **Visualizations** - 4 PDFs (PCA, volcano, MA, heatmap)
 
-- Pipeline development: March 2026
-- Data processing: 12-18 hours (19 samples)
-- Analysis: 15-30 minutes (DESeq2)
+### Output Structure
+```
+results/
+├── fastqc/          # Quality control reports (HTML/ZIP)
+├── trimmed/         # Adapter-trimmed FASTQ files
+├── salmon/          # Quantification results
+│   ├── SRR27985027/quant.sf
+│   ├── SRR27985028/quant.sf
+│   └── ...
+├── plots_pca.pdf                              # Sample clustering
+├── plots_volcano_mutation.pdf                 # P301S vs WT changes
+├── plots_MA.pdf                               # Expression vs fold change
+├── plots_heatmap.pdf                          # Top variable genes
+├── results_P301S_vs_WT.csv                   # Mutation effect (1,946 DEGs)
+├── results_fibril_vs_untreated_WT.csv        # Treatment in WT
+└── results_fibril_vs_untreated_P301S.csv     # Treatment in mutant
+```
 
-### Directory Structure
+### Biological Insights
+
+- **P301S mutation** causes profound transcriptional rewiring (44% variance)
+- **Tau seeding** adds stress response (10% variance)
+- **UFMylation pathway** genes remain stable (functional requirement, not transcriptional)
+- Analysis validates study's findings on tau propagation mechanisms
+
+---
+
+## Directory Structure
 ```
 rnaseq-pipeline/
 ├── main.nf                          # Nextflow pipeline workflow
-├── pixi.toml                        # Pixi package dependencies
+├── pixi.toml                        # Pixi dependencies
 ├── pixi.lock                        # Locked dependency versions
-├── README.md                        # This file
+├── README.md                        # Documentation
 │
 ├── scripts/                         # Analysis and utility scripts
-│   ├── deseq2_analysis.R           # DESeq2 differential expression analysis
-│   ├── install_packages.R          # R package installation script
-│   ├── most_significant_genes.R    # Helper script for result exploration
-│   ├── download_SRRs.sh            # SRA data download automation
-│   └── SRR_Acc_List.txt           # List of SRR accessions to download
+│   ├── deseq2_analysis.R           # DESeq2 differential expression
+│   ├── install_packages.R          # R package installation
+│   ├── most_significant_genes.R    # Result exploration helper
+│   ├── setup_references.sh         # Download GENCODE references
+│   ├── download_SRRs.sh            # Download SRA data
+│   └── SRR_Acc_List.txt           # SRR accessions
 │
-├── results/                         # Analysis outputs (generated by pipeline)
-│   ├── plots_pca.pdf               # PCA plot showing sample clustering
-│   ├── plots_volcano_mutation.pdf  # Volcano plot for P301S vs WT
-│   ├── plots_MA.pdf                # MA plot showing fold change distribution
-│   ├── plots_heatmap.pdf           # Heatmap of top variable genes
-│   ├── results_P301S_vs_WT.csv    # DE results: mutation effect
-│   ├── results_fibril_vs_untreated_WT.csv      # DE results: treatment in WT
-│   ├── results_fibril_vs_untreated_P301S.csv   # DE results: treatment in P301S
-│   └── SraRunTable.csv             # Sample metadata from SRA
+├── results/                         # Analysis outputs (generated)
+│   ├── plots_*.pdf                 # Visualizations
+│   ├── results_*.csv              # DE results
+│   └── SraRunTable.csv            # Sample metadata
 │
 ├── reference/                       # Reference files (not in git, ~2.1 GB)
-│   ├── gencode.v49.transcripts.fa.gz              # GENCODE transcriptome
-│   ├── gencode.v49.primary_assembly.annotation.gtf # GENCODE annotation
-│   └── salmon_index_v49/           # Salmon index (built locally)
+│   ├── gencode.v49.transcripts.fa.gz
+│   ├── gencode.v49.primary_assembly.annotation.gtf
+│   └── salmon_index_v49/
 │
-├── data/                            # Raw sequencing data (not in git, ~1.2 TB)
-│   └── fastq/                      # Downloaded FASTQ files
-│       ├── SRR27985027_{1,2}.fastq
-│       ├── SRR27985028_{1,2}.fastq
-│       └── ... (19 samples × 2 files = 38 files)
+├── data/fastq/                      # Raw data (not in git, ~1.2 TB)
+│   ├── SRR27985027_{1,2}.fastq
+│   └── ...
 │
-└── work/                            # Nextflow work directory (not in git, ~600 GB)
-    └── [temporary pipeline files]   # Trimmed reads, intermediate outputs
+└── work/                            # Nextflow work dir (not in git, ~600 GB)
 ```
 
 **Notes:**
-- `reference/`, `data/`, and `work/` directories should be excluded from version control (add to `.gitignore`)
-- `results/` contains final analysis outputs (can be committed or excluded based on preference)
-- Total storage needed: ~1.8 TB (1.2 TB raw data + 600 GB work files + 2 GB references)
-- External storage recommended for `data/` and `work/` directories
+- `reference/`, `data/`, and `work/` excluded from version control (see `.gitignore`)
+- External storage recommended for large directories
+- Total storage: ~1.8 TB
+
+---
+
+## Software Versions
+
+| Software | Version | Purpose |
+|----------|---------|---------|
+| Nextflow | 23.10.0+ | Workflow orchestration |
+| FastQC | 0.12.1 | Quality control |
+| Trim Galore | 0.6.10+ | Adapter trimming |
+| Salmon | 1.10.0+ | Quantification |
+| R | 4.3.2+ | Statistical analysis |
+| DESeq2 | 1.42.0 | Differential expression |
+| tximport | 1.30.0 | Salmon import |
+| rtracklayer | 1.62.0 | GTF parsing |
+
+---
 
 ## References
-- [Study Being Analyzed](https://www.ncbi.nlm.nih.gov/bioproject/PRJNA1076936)
-- Pipeline inspired by: nf-core/rnaseq
+
+- **Study:** [PRJNA1076936](https://www.ncbi.nlm.nih.gov/bioproject/PRJNA1076936) - Human iPSC tauopathy model
+- **Pipeline design:** nf-core/rnaseq principles
+- **Processing guide:** [NIH RNA-seq tutorial](https://pmc.ncbi.nlm.nih.gov/articles/PMC12067304/)
+
+---
+
+## Timeline
+
+- **Pipeline development:** March 2026
+- **Data processing:** ~6-7 hours (19 samples)
+- **Analysis:** ~30 minutes (DESeq2)
+- **Total project:** 4 weeks (including learning, troubleshooting, documentation)
