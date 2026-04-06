@@ -1,3 +1,13 @@
+# Large data files
+data/
+reference/
+work/
+
+# R files
+.Rhistory
+.RData
+.Rproj.user
+
 # pixi environments
 .pixi/*
 !.pixi/config.toml
@@ -52,5 +62,4 @@ plugins-prod
 /wave-tests
 /test-sched
 /test-module
-/results
 /x/*

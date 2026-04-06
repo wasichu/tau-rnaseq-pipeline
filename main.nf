@@ -1,30 +1,57 @@
 #!/usr/bin/env nextflow
 
-// main.hf
+/*
+ * RNA-seq Analysis Pipeline
+ * 
+ * Processes paired-end RNA-seq data through:
+ * 1. Quality Control (FastQC)
+ * 2. Adapter Trimming (Trim Galore)
+ * 3. Quantification (Salmon - alignment-free)
+ *
+ * Author: Garrett
+ * Last updated: 2026-04-07
+ */
+
+// ============================================================
+// PARAMETERS
+// ============================================================
+
+// Input/Output
+params.reads = "data/fastq/*_{1,2}.fastq"
 params.outdir = "results"
-params.reads = "/home/ap/usb/rnaseq-pipeline/*_{1,2}.fastq"
 
-params.index_dir = "/home/ap/Grams/Python/Bioinformatics/Reference/grch38_snp_tran"
-params.gtf = "/home/ap/Grams/Python/Bioinformatics/Reference/gencode.v49.annotation.gtf"
-params.salmon_index = "/home/ap/Grams/Python/Bioinformatics/Reference/salmon_index"
+// Reference files
+params.salmon_index = "reference/salmon_index_v49"
 
+// ============================================================
+// PROCESSES
+// ============================================================
 
+/*
+ * Quality Control
+ * Generates HTML reports and zip files with quality metrics
+ */
 process FASTQC {
-  publishDir "${params.outdir}/fastqc", mode: 'copy'
+    publishDir "${params.outdir}/fastqc", mode: 'copy'
 
-  input:
-  tuple val(sample_id), path(reads)
+    input:
+    tuple val(sample_id), path(reads)
 
-  output:
-  path "*.html"
-  path "*.zip"
+    output:
+    path "*.html"
+    path "*.zip"
 
-  script:
-  """
-  fastqc ${reads}
-  """
+    script:
+    """
+    fastqc ${reads}
+    """
 }
 
+/*
+ * Adapter Trimming
+ * Removes adapter sequences and low-quality bases
+ * Uses 4 threads for parallel processing
+ */
 process TRIM {
     publishDir "${params.outdir}/trimmed", mode: 'copy'
 
@@ -36,73 +63,50 @@ process TRIM {
 
     script:
     """
-    trim_galore -j 4 --paired ${reads[0]} ${reads[1]}
+    trim_galore --cores 4 --paired ${reads[0]} ${reads[1]}
     """
 }
 
-process ALIGN {
-    publishDir "${params.outdir}/aligned", mode: 'copy'
-    maxForks 1
-
-    input:
-    tuple val(sample_id), path(reads)
-
-    output:
-    tuple val(sample_id), path("${sample_id}.bam")
-
-    script:
-    """
-    hisat2 -x ${params.index_dir}/genome_snp_tran \
-           -1 ${reads[0]} \
-           -2 ${reads[1]} \
-           -p 4 \
-           | samtools view -Sb - > ${sample_id}.bam
-    """
-}
-
+/*
+ * Salmon Quantification
+ * Alignment-free transcript quantification
+ * 
+ * maxForks 1: Process one sample at a time to avoid memory issues
+ * -l A: Automatic library type detection
+ * --validateMappings: Use selective alignment for improved accuracy
+ */
 process SALMON_QUANT {
     publishDir "${params.outdir}/salmon", mode: 'copy'
-    maxForks 1
-    
+    maxForks 1  // Sequential processing for 16GB RAM systems
+
     input:
     tuple val(sample_id), path(reads)
-    
+
     output:
     path "${sample_id}"
-    
+
     script:
     """
     salmon quant -i ${params.salmon_index} \
                  -l A \
-                 -1 ${reads[0]} -2 ${reads[1]} \
+                 -1 ${reads[0]} \
+                 -2 ${reads[1]} \
                  -o ${sample_id} \
                  --validateMappings
     """
 }
 
-process QUANTIFY {
-    publishDir "${params.outdir}/counts", mode: 'copy'
-
-    input:
-    tuple val(sample_id), path(bam)
-
-    output:
-    path "${sample_id}_counts.txt"
-
-    script:
-    """
-    featureCounts -p -t exon -g gene_id \
-                  -a ${params.gtf} \
-                  -o ${sample_id}_counts.txt \
-                  ${bam}
-    """
-}
+// ============================================================
+// WORKFLOW
+// ============================================================
 
 workflow {
-  read_pairs_ch = Channel
-    .fromFilePairs(params.reads, checkIfExists: true)
+    // Create channel from paired FASTQ files
+    read_pairs_ch = Channel
+        .fromFilePairs(params.reads, checkIfExists: true)
 
-  FASTQC(read_pairs_ch)
-  trimmed = TRIM(read_pairs_ch)
-  SALMON_QUANT(trimmed)
+    // Execute pipeline
+    FASTQC(read_pairs_ch)
+    trimmed = TRIM(read_pairs_ch)
+    SALMON_QUANT(trimmed)
 }
